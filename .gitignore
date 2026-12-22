@@ -1,0 +1,5 @@
+out/
+data/seen.json
+.venv/
+__pycache__/
+.env

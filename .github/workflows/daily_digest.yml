@@ -1,0 +1,77 @@
+# 매일 10:00 KST 이후 처음 시작된 실행이 하루 한 번만 메일을 보냅니다.
+#
+# GitHub 예약 실행은 몇 시간씩 늦게 시작되기도 합니다. 그래서 04시부터 14시까지(KST) 매시간 깨워
+# 확인합니다. 일찍 깨우는 것은 늦게 시작된 실행이 10시 무렵에 도착하게 하기 위해서입니다.
+name: Daily Digest
+
+on:
+  schedule:
+    - cron: '7 19-23,0-5 * * *'   # UTC. 한국 시각 04:07부터 14:07까지 매시간(하루 11번)
+  workflow_dispatch:              # Actions 탭에서 수동 실행하면 시각과 관계없이 바로 발송
+
+permissions:
+  contents: write   # data/last-run.txt(오늘 발송 여부) 커밋용
+
+concurrency:
+  group: daily-digest
+  cancel-in-progress: false
+
+jobs:
+  send-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 저장소 내려받기
+        uses: actions/checkout@v7
+        with:
+          ref: main   # 늦게 시작된 실행도 최신 발송 기록을 보게 한다
+
+      - name: 지금 보낼 차례인지 확인
+        id: gate
+        env:
+          SECRETS_READY: ${{ secrets.GMAIL_ADDRESS != '' && secrets.GMAIL_APP_PASSWORD != '' && secrets.RECIPIENT_EMAIL != '' }}
+        run: python3 src/schedule_gate.py >> "$GITHUB_OUTPUT"
+
+      - name: Python 준비
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: 의존성 설치
+        if: steps.gate.outputs.go == 'true'
+        run: pip install -r requirements.txt
+
+      - name: 이전 발송 기록 불러오기
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: data/seen.json
+          key: seen-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: seen-
+
+      - name: 오늘 발송 기록 남기기 (중복 발송 방지)
+        if: steps.gate.outputs.go == 'true' && github.event_name == 'schedule'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/last-run.txt
+          git commit -m "run: $(cat data/last-run.txt)"
+          git push origin HEAD:main
+
+      - name: 수집 및 메일 발송
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+          USE_GOOGLE_NEWS: ${{ vars.USE_GOOGLE_NEWS }}
+        run: python src/main.py
+
+      - name: 발송 기록 저장
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: data/seen.json
+          key: seen-${{ github.run_id }}-${{ github.run_attempt }}
