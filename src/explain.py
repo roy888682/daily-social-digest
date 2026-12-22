@@ -94,11 +94,11 @@ def ask(key: str, model: str, batch: list[tuple[int, object]]) -> int:
     return done
 
 
-def explain(items: list, key: str) -> str:
+def explain(items: list, key: str, limit: float = TIME_LIMIT) -> str:
     """모든 글에 설명을 붙인다. 메일에 적을 안내 문구를 돌려준다(문제가 없으면 빈 문자열)."""
     if not key:
         return "한국어 설명이 꺼져 있습니다. 저장소 Secrets에 GEMINI_API_KEY를 등록하면 다음 메일부터 붙습니다."
-    models, deadline, misses = list(MODELS), time.monotonic() + TIME_LIMIT, 0
+    models, deadline, misses = list(MODELS), time.monotonic() + limit, 0
     try:
         for size in (BATCH, 3):  # 두 번째 바퀴는 빠진 글만 작은 묶음으로 다시 묻는다
             todo = [(n, i) for n, i in enumerate(items) if not i.detail]
