@@ -1,4 +1,4 @@
-"""데일리 소셜 브리핑: 5개 플랫폼 x 10건을 모아 Gmail로 보낸다.
+"""데일리 소셜 브리핑: 5개 플랫폼 x 30건을 모아 한국어 설명과 함께 Gmail로 보낸다.
 
 로그인이 필요한 페이지는 긁지 않는다. 공개 API와 공개 RSS만 읽는다.
 주소와 앱 비밀번호는 환경 변수(GitHub Secrets)로만 받는다.
@@ -29,6 +29,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import feedparser
 import requests
 
+from explain import explain
+
 log = logging.getLogger("digest")
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,9 +39,9 @@ SEEN_DAYS = 14
 USER_AGENT = "daily-digest/1.0 (personal RSS reader)"
 
 # ── 설정 ────────────────────────────────────────────────────────────────
-PER_PLATFORM = 10  # 5개 플랫폼 x 10건 = 50건
-AI, CHINA, SCENERY = "최신 AI 관련 소식", "China Tech", "풍경"
-QUOTA = {AI: 4, CHINA: 3, SCENERY: 3}  # 합계 = PER_PLATFORM
+AI, CHINA, SCENERY, HOT = "최신 AI 관련 소식", "China Tech", "풍경", "오늘의 인기 소식"
+QUOTA = {AI: 10, CHINA: 10, SCENERY: 10}  # 모자라면 그 플랫폼의 인기 소식으로 채운다
+PER_PLATFORM = sum(QUOTA.values())  # 플랫폼당 30건, 5개 플랫폼 = 150건
 PLATFORMS = {  # 이름: 원본으로 인정하는 도메인
     "x.com": ("x.com", "twitter.com"),
     "Threads": ("threads.com", "threads.net"),
@@ -49,14 +51,18 @@ PLATFORMS = {  # 이름: 원본으로 인정하는 도메인
 }
 # 저장소 변수 USE_GOOGLE_NEWS=false 로 Google 뉴스 RSS 경로를 끌 수 있다.
 USE_GOOGLE_NEWS = os.getenv("USE_GOOGLE_NEWS", "").strip().lower() != "false"
-NEWS_QUERY = {
-    AI: '(OpenAI OR Anthropic OR ChatGPT OR "AI model" OR "Google Gemini")',
-    CHINA: '(DeepSeek OR Unitree OR "Chinese AI" OR "China tech" OR "Chinese robot" OR "Huawei chip" OR "Alibaba Qwen")',
-    SCENERY: '("landscape photography" OR "sunset over" OR "sunrise over" OR "beautiful sunset" OR "mountain lake")',
+NEWS_QUERY = {  # 플랫폼마다 6번 검색한다
+    AI: ('(OpenAI OR Anthropic OR ChatGPT OR "AI model" OR "Google Gemini")',),
+    CHINA: ('(DeepSeek OR Unitree OR "Chinese AI" OR "China tech" OR "Chinese robot" OR "Huawei chip" OR "Alibaba Qwen")',
+            '("Chinese EV" OR "Chinese tech" OR "China chip" OR ByteDance OR Tencent OR Xiaomi OR BYD OR Kimi)'),
+    SCENERY: ('("landscape photography" OR "sunset over" OR "sunrise over" OR "beautiful sunset" OR "mountain lake")',
+              '("northern lights" OR "waterfall" OR "nature photography" OR "beautiful sunrise" OR "mountain view")'),
+    HOT: ('("breaking news" OR breaking OR viral)',),
 }
 # Threads에서 '페디버스 공유'를 켜서 Mastodon 공개 API로 읽을 수 있는 계정
-THREADS_ACCOUNTS = ("techcrunch", "9to5google", "zuck", "mosseri", "flipboard")
-SUBSTITUTE_FEEDS = {  # 10건이 안 될 때만 쓰는 대체 출처
+THREADS_ACCOUNTS = ("techcrunch", "theinformation", "verge", "semafor", "9to5google", "9to5mac", "petapixel",
+                    "mkbhd", "zuck", "mosseri", "flipboard")
+SUBSTITUTE_FEEDS = {  # 플랫폼 글만으로 30건이 안 될 때 쓰는 대체 출처
     AI: {
         "TechCrunch": "https://techcrunch.com/category/artificial-intelligence/feed/",
         "The Verge": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
@@ -71,6 +77,10 @@ SUBSTITUTE_FEEDS = {  # 10건이 안 될 때만 쓰는 대체 출처
         "Wikimedia Commons": "https://commons.wikimedia.org/w/api.php"
                              "?action=featuredfeed&feed=potd&feedformat=rss&language=en",
     },
+    HOT: {
+        "연합뉴스": "https://www.yna.co.kr/rss/news.xml",
+        "BBC": "https://feeds.bbci.co.uk/news/rss.xml",
+    },
 }
 
 # ── 주제 판별(제목 기준, 위에서부터 먼저 맞는 주제) ─────────────────────
@@ -81,7 +91,9 @@ TOPIC_RULES = (
         r"|(?:chinese|china['’]?s?) (?:ai|tech\w*|chip\w*|ev|evs|robot\w*|model\w*|semiconductor\w*|startup\w*))\b",
         re.I)),
     (AI, re.compile(
-        r"\b(ai|agi|llms?|gpt[-\w.]*|chatgpt|openai|anthropic|claude|google gemini|gemini \d[\w.]*|deepmind"
+        r"\b(ai|agi|llms?|gpt[-\w.]*|chatgpt|openai|anthropic|claude"
+        r"|google gemini|gemini (?:\d[\w.]*|helium|hydrogen|titanium|neon|carbon)|deepmind"
+        r"|opus|(?:sonnet|haiku|fable|astra) \d[\w.]*"
         r"|copilot|mistral|hugging ?face|machine learning|agentic|midjourney|grok|xai)\b|인공지능", re.I)),
     (SCENERY, re.compile(
         # Sunset/Sunrise는 지명·회사명·방송 제목으로도 쓰여서, 소문자이거나 장소가 이어질 때만 인정한다
@@ -92,7 +104,8 @@ TOPIC_RULES = (
 SCENERY_NOISE = re.compile(
     r"\b(bingo|vehicle|blvd|boulevard|lane|traffic|uv index|forecast|game|gaming|murder|police|killed|crash"
     r"|shooting|election|mortgage|realtor|apartment|sq ?ft|tickets?|concert|album|episode|season \d"
-    r"|jewel\w*|choker|necklace|earrings?|dress|makeup|wedding)\b", re.I)
+    r"|jewel\w*|choker|necklace|earrings?|dress|makeup|wedding|fashion|portrait|oil on|acrylic|canvas|how to draw"
+    r"|hospice|nursing|lunch|dinner|musicfest|festival|venue)\b", re.I)
 SPAM = re.compile(
     r"\b(for sale|whatsapp|dm (?:me|us|ur)|order now|call now|giveaway|airdrop|casino|promo code|discount"
     r"|in stock|free shipping|link in bio|follow (?:me|us|for more|@\w+)|join me live|service month|unboxing"
@@ -108,6 +121,9 @@ class Item:
     via: str  # 어떤 경로로 찾았는지
     published: datetime | None = None
     substitute: bool = False
+    text: str = ""  # 설명의 근거가 되는 게시물 본문
+    headline: str = ""
+    detail: str = ""
 
 
 @dataclass
@@ -121,6 +137,9 @@ class Section:
         """원본·대체 건수와 폴백 안내 문구."""
         alt = sum(i.substitute for i in self.items)
         parts = [f"원본 플랫폼 {len(self.items) - alt}건, 대체 출처 {alt}건"]
+        hot = sum(i.topic == HOT and not i.substitute for i in self.items)
+        if hot:
+            parts.append(f"주제 소식이 모자라 이 플랫폼의 인기 소식 {hot}건으로 채움")
         if self.failures:
             parts.append("응답하지 않은 경로: " + ", ".join(self.failures))
         if not self.items:
@@ -171,26 +190,49 @@ def title_key(title: str) -> str:
     return "t:" + re.sub(r"[\W_]+", "", title.lower())[:60]
 
 
-def clean_title(raw: str, limit: int = 120) -> str:
-    """태그, 링크, 플랫폼 꼬리표를 지우고 한 줄로 줄인다. 내용이 없으면 빈 문자열."""
+def plain(raw: str, limit: int = 900) -> str:
+    """태그, 링크, 플랫폼 꼬리표를 지운 본문."""
     text = html.unescape(re.sub(r"<[^>]+>", " ", html.unescape(raw or "")))
-    text = re.sub(r"https?://\S+|\b[\w-]+\.[a-z]{2,4}/\S+", "", text)  # bit.ly/... 같은 짧은 주소 포함
+    text = re.sub(r"https?:/\S*|\bhttps?:?(?=\s|$)|\b[\w-]+\.[a-z]{2,4}/\S+", "", text)  # bit.ly/... 같은 짧은 주소 포함
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\s+-\s+(X|Threads|Instagram|Facebook|Reddit)$", "", text).strip()
-    if re.fullmatch(r".{0,80}\(@[\w.]+\)(\s*(on|•)\s*Threads.*)?", text):
-        return ""  # "이름 (@계정) on Threads"처럼 계정 이름만 있는 결과
-    if len(re.sub(r"[#@]\S+|[\W_]+", "", text)) < 10:
-        return ""  # 해시태그나 이모지뿐인 결과
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def classify(title: str) -> str | None:
-    if SPAM.search(title):
+def clean_title(raw: str) -> str:
+    """목록에 보일 한 줄 제목. 내용이 없으면 빈 문자열."""
+    text = plain(raw, 120)
+    if re.fullmatch(r".{0,80}\(@[\w.]+\)(\s*(on|•)\s*Threads.*)?", text):
+        return ""  # "이름 (@계정) on Threads"처럼 계정 이름만 있는 결과
+    if text.startswith("@") or len(re.sub(r"[#@]\S+|[\W_]+", "", text)) < 10:
+        return ""  # 남에게 단 답글, 해시태그나 이모지뿐인 결과
+    return text
+
+
+def classify(text: str) -> str | None:
+    """주제를 고른다. 맞는 주제가 없으면 HOT, 광고성 글이면 None."""
+    if SPAM.search(text):
         return None
     for topic, rule in TOPIC_RULES:
-        if rule.search(title):
-            return None if topic == SCENERY and SCENERY_NOISE.search(title) else topic
-    return None
+        if rule.search(text):
+            return HOT if topic == SCENERY and SCENERY_NOISE.search(text) else topic
+    return HOT
+
+
+STORY_COMMON = {w[:5] for w in (
+    "this that with from have will your about after more than their they been just into over what when also says said "
+    "were which while there these those only most first model models openai anthropic chatgpt claude google gemini "
+    "deepseek china chinese artificial intelligence breaking news").split()}
+
+
+def story_words(item: Item) -> set[str]:
+    """같은 사건인지 견줄 낱말. 어미 차이를 줄이려고 앞 5글자만 쓴다."""
+    return {w[:5] for w in re.findall(r"[^\W\d_]{4,}", (item.text or item.title)[:300].lower())} - STORY_COMMON
+
+
+def same_story(a: set[str], b: set[str]) -> bool:
+    common = len(a & b)
+    return common >= 3 and common >= 0.3 * min(len(a), len(b))
 
 
 def entry_time(entry) -> datetime | None:
@@ -216,42 +258,45 @@ def from_hacker_news(platform: str) -> list[Item]:
     items = []
     for hit in sorted(hits, key=lambda h: h.get("points") or 0, reverse=True):
         url, title = hit.get("url") or "", clean_title(hit.get("title"))
-        topic = classify(title)
+        topic = classify(title) if title else None
         if topic and belongs_to(url, platform) and re.search(r"/(status|comments|s|post|p|reel)/", url):
             when = datetime.fromtimestamp(hit["created_at_i"], timezone.utc)
-            items.append(Item(platform, topic, title, url, "Hacker News", when))
+            items.append(Item(platform, topic, title, url, "Hacker News", when, text=plain(hit.get("title"))))
     return items
 
 
 def from_google_news(platform: str) -> list[Item]:
     """Google 뉴스 RSS에서 최근 2일 안에 색인된 해당 플랫폼 공개 게시물을 찾는다."""
     items, error = [], None
-    for query in NEWS_QUERY.values():
+    for wanted, query in ((topic, q) for topic, queries in NEWS_QUERY.items() for q in queries):
         try:
             entries = read_feed("https://news.google.com/rss/search", {
                 "q": f"{query} site:{PLATFORMS[platform][0]} when:2d", "hl": "en-US", "gl": "US", "ceid": "US:en"})
-        except Exception as exc:  # 한 주제가 실패해도 나머지 주제는 계속 찾는다
+        except Exception as exc:  # 검색 하나가 실패해도 나머지는 계속 찾는다
             log.warning("%s: Google 뉴스 검색 1건 실패 (%s)", platform, type(exc).__name__)
             error = exc
             continue
         for entry in entries:
             title = clean_title(entry.get("title"))
-            topic = classify(title)
+            topic = classify(title) if title else None
+            if topic == HOT != wanted:  # 주제 검색에 섞여 온 무관한 글은 인기 소식으로 치지 않는다
+                continue
             if topic and belongs_to(entry.get("source", {}).get("href", ""), platform):
-                items.append(Item(platform, topic, title, entry.link, "Google 뉴스", entry_time(entry)))
+                items.append(Item(platform, topic, title, entry.link, "Google 뉴스", entry_time(entry),
+                                  text=plain(entry.get("title"))))
     if error and not items:
         raise error
-    return items
+    return sorted(items, key=lambda i: len(i.text) < 80)  # 관련도 순서는 두되, 설명할 내용이 적은 글은 뒤로
 
 
 def from_fediverse(platform: str) -> list[Item]:
     """페디버스 공유를 켠 Threads 계정의 글을 Mastodon 공개 API로 읽는다."""
     base, items, error = "https://mastodon.social/api/v1/accounts", [], None
-    oldest = datetime.now(timezone.utc) - timedelta(days=3)
+    oldest = datetime.now(timezone.utc) - timedelta(days=2)
     for account in THREADS_ACCOUNTS:
         try:
             uid = fetch(f"{base}/lookup", {"acct": f"{account}@threads.net"}).json()["id"]
-            posts = fetch(f"{base}/{uid}/statuses", {"limit": 20, "exclude_replies": "true",
+            posts = fetch(f"{base}/{uid}/statuses", {"limit": 40, "exclude_replies": "true",
                                                       "exclude_reblogs": "true"}).json()
         except Exception as exc:
             log.warning("Threads: @%s 조회 실패 (%s)", account, type(exc).__name__)
@@ -260,16 +305,19 @@ def from_fediverse(platform: str) -> list[Item]:
         for post in posts:
             when = datetime.fromisoformat(post["created_at"].replace("Z", "+00:00"))
             title = clean_title(post.get("content"))
-            topic = classify(title)
+            topic = classify(title) if title else None
             if topic and when >= oldest and belongs_to(post.get("url") or "", platform):
-                items.append(Item(platform, topic, title, post["url"], f"@{account}", when))
+                likes = (post.get("favourites_count") or 0) + (post.get("reblogs_count") or 0)
+                linked = plain((post.get("card") or {}).get("description"))  # 글에 걸린 기사의 소개문
+                items.append((likes, when, Item(platform, topic, title, post["url"], f"@{account}", when,
+                                                text=f"{plain(post.get('content'))}\n{linked}".strip())))
     if error and not items:
         raise error
-    return items
+    return [item for _, _, item in sorted(items, key=lambda x: x[:2], reverse=True)]
 
 
 SOURCES = {  # 앞에 있는 경로를 먼저 쓴다
-    "x.com": (from_hacker_news, from_google_news),
+    "x.com": (from_google_news, from_hacker_news),
     "Threads": (from_fediverse, from_google_news),
     "Reddit": (from_hacker_news,),
     "Instagram": (from_google_news,),
@@ -298,10 +346,14 @@ def collect_substitutes(topic: str) -> list[Item]:
     pools = []
     for name, url in SUBSTITUTE_FEEDS[topic].items():
         try:
-            pools.append([
-                Item("", topic, title, entry.link, name, entry_time(entry), substitute=True)
-                for entry in read_feed(url)[:30]
-                if (title := clean_title(entry.get("title"))) and not SPAM.search(title)])
+            pool = []
+            for entry in read_feed(url)[:40]:
+                summary = plain(entry.get("summary"))
+                title = clean_title(summary if name == "Wikimedia Commons" else entry.get("title"))
+                if title and not SPAM.search(title):
+                    pool.append(Item("", topic, title, entry.link, name, entry_time(entry), substitute=True,
+                                     text=f"{plain(entry.get('title'))}\n{summary}"))
+            pools.append(pool)
         except Exception as exc:
             log.warning("대체 출처 %s 실패 (%s: %s)", name, type(exc).__name__, exc)
     longest = max(map(len, pools), default=0)
@@ -312,33 +364,43 @@ def collect_substitutes(topic: str) -> list[Item]:
 def build_sections(seen: dict[str, str]) -> list[Section]:
     with ThreadPoolExecutor(max_workers=8) as pool:
         native_jobs = {p: pool.submit(collect, p) for p in PLATFORMS}
-        substitute_jobs = {t: pool.submit(collect_substitutes, t) for t in QUOTA}
+        substitute_jobs = {t: pool.submit(collect_substitutes, t) for t in SUBSTITUTE_FEEDS}
         native = {p: job.result() for p, job in native_jobs.items()}
         substitutes = {t: job.result() for t, job in substitute_jobs.items()}
 
     used = set(seen)  # 지난 메일에 실은 글과 이번에 고른 글
 
-    def take(candidates: list[Item], count: int) -> list[Item]:
+    def take(candidates: list[Item], count: int, stories: list[set[str]] | None = None) -> list[Item]:
+        """앞에서부터 고른다. stories를 주면 이미 고른 것과 같은 사건을 다룬 글은 건너뛴다."""
         picked = []
         for item in candidates:
             if len(picked) >= count:
                 break
             keys = {url_key(item.url), title_key(item.title)}
-            if item.url.startswith(("https://", "http://")) and not keys & used:
-                used.update(keys)
-                picked.append(item)
+            if not item.url.startswith(("https://", "http://")) or keys & used:
+                continue
+            if stories is not None and item.topic != SCENERY:
+                words = story_words(item)
+                if any(same_story(words, other) for other in stories):
+                    continue
+                stories.append(words)
+            used.update(keys)
+            picked.append(item)
         return picked
 
     sections = []
     for platform in PLATFORMS:
         candidates, failures = native[platform]
         chosen: list[Item] = []
-        for topic, quota in QUOTA.items():  # 1) 주제별 몫을 원본 글로 채운다
-            chosen += take([i for i in candidates if i.topic == topic], quota)
-        chosen += take(candidates, PER_PLATFORM - len(chosen))  # 2) 남는 자리도 원본 글을 먼저 쓴다
-        while len(chosen) < PER_PLATFORM:  # 3) 그래도 부족하면 가장 모자란 주제의 대체 소식을 넣는다
+        stories: list[set[str]] = []
+        for topic, quota in QUOTA.items():  # 1) 주제별 10건을 원본 글로 채운다
+            chosen += take([i for i in candidates if i.topic == topic], quota, stories)
+        # 2) 모자라면 이 플랫폼의 인기 소식, 그다음 다른 주제의 남은 글을 쓴다
+        chosen += take([i for i in candidates if i.topic == HOT], PER_PLATFORM - len(chosen), stories)
+        chosen += take(candidates, PER_PLATFORM - len(chosen))
+        while len(chosen) < PER_PLATFORM:  # 3) 그래도 모자라면 가장 부족한 주제부터 대체 소식을 넣는다
             count = {t: sum(i.topic == t for i in chosen) for t in QUOTA}
-            for topic in sorted(QUOTA, key=lambda t: count[t] - QUOTA[t]):
+            for topic in (*sorted(QUOTA, key=lambda t: count[t] - QUOTA[t]), HOT):
                 extra = take(substitutes[topic], 1)
                 if extra:
                     chosen += extra
@@ -347,7 +409,7 @@ def build_sections(seen: dict[str, str]) -> list[Section]:
                 break  # 대체 소식도 바닥났다
         for item in chosen:
             item.platform = platform
-        order = list(QUOTA)
+        order = [*QUOTA, HOT]
         chosen.sort(key=lambda i: order.index(i.topic))
         sections.append(Section(platform, chosen, failures))
         log.info("%s: %s", platform, sections[-1].note)
@@ -375,9 +437,13 @@ def save_seen(seen: dict[str, str], sections: list[Section]) -> None:
 
 
 # ── 메일 본문 ────────────────────────────────────────────────────────────
-COLORS = {AI: "#1d4ed8", CHINA: "#b91c1c", SCENERY: "#047857"}
-FOOTER = ("Google 뉴스로 찾은 링크는 Google 주소를 거쳐 원본 게시물로 이동합니다. '대체' 표시는 해당 플랫폼 글이 아니라 "
-          "부족분을 채운 다른 출처의 소식입니다. 순서는 각 경로의 추천 수 또는 관련도 기준이며 플랫폼의 실제 좋아요 순위가 아닙니다.")
+STYLE = """body{margin:0;background:#fff;color:#111827;font-family:'Malgun Gothic','Apple SD Gothic Neo',sans-serif}
+.w{max-width:680px;margin:0 auto;padding:20px}h1{font-size:21px;margin:0 0 4px}h2{font-size:17px;margin:30px 0 4px}
+.i{padding:14px 0;border-bottom:1px solid #e5e7eb}.i a{color:#1d4ed8;font-size:15px;line-height:1.5}
+.m{color:#6b7280;font-size:12px;line-height:1.6;margin:2px 0}.d{font-size:14px;line-height:1.7;margin:8px 0 0}"""
+FOOTER = ("한국어 설명은 AI(Gemini)가 게시물 본문만 보고 쓴 것이라 틀릴 수 있으니 중요한 내용은 원문을 확인하세요. "
+          "Google 뉴스로 찾은 링크는 Google 주소를 거쳐 원본 게시물로 이동합니다. '대체' 표시는 해당 플랫폼 글이 아니라 "
+          "부족분을 채운 다른 출처의 소식입니다. 글은 최근 2일(Reddit은 최근 7일) 안에서 골랐고, 순서는 각 경로의 추천 수 또는 관련도 기준이며 플랫폼의 실제 좋아요 순위가 아닙니다.")
 
 
 def meta_line(item: Item) -> str:
@@ -385,67 +451,83 @@ def meta_line(item: Item) -> str:
     return f"{'대체: ' if item.substitute else ''}{item.via}{when}"
 
 
-def render_text(sections: list[Section], heading: str) -> str:
-    lines = [heading, ""]
-    for section in sections:
-        lines += [f"■ {section.platform}", f"  ({section.note})", ""]
-        for n, item in enumerate(section.items, 1):
-            lines += [f"{n}. [{item.topic}] {item.title}", f"   {meta_line(item)}", f"   {item.url}", ""]
+def description(item: Item) -> tuple[str, str]:
+    """링크 아래에 넣을 (굵은 한 줄, 설명). 설명을 못 만들었으면 원문을 보여 준다."""
+    if item.detail:
+        return item.headline, item.detail
+    return ("원문", item.text) if len(item.text) > len(item.title) else ("", "")
+
+
+def grouped(section: Section) -> list[tuple[str, list[Item]]]:
+    groups = [(t, [i for i in section.items if i.topic == t]) for t in (*QUOTA, HOT)]
+    return [(topic, items) for topic, items in groups if items]
+
+
+def render_text(section: Section, heading: str, notice: str) -> str:
+    lines, n = [heading, section.note, *([notice] if notice else []), ""], 0
+    for topic, items in grouped(section):
+        lines += [f"■ {topic} {len(items)}건", ""]
+        for item in items:
+            n += 1
+            lines += [f"{n}. [{topic}] {item.title}", f"   {item.url}", f"   {meta_line(item)}"]
+            lines += [f"   {part}" for part in description(item) if part] + [""]
     return "\n".join(lines + ["-" * 30, FOOTER])
 
 
-def render_html(sections: list[Section], heading: str) -> str:
-    esc = html.escape
-    blocks = []
-    for section in sections:
-        rows = "".join(
-            f'<tr><td valign="top" style="padding:10px 8px 10px 0;color:#6b7280;font-size:13px;width:22px">{n}</td>'
-            f'<td style="padding:10px 0;border-bottom:1px solid #e5e7eb">'
-            f'<span style="color:{COLORS[item.topic]};font-size:12px;font-weight:bold">[{esc(item.topic)}]</span><br>'
-            f'<a href="{esc(item.url)}" style="color:#111827;font-size:15px;line-height:1.5">{esc(item.title)}</a><br>'
-            f'<span style="color:#6b7280;font-size:12px">{esc(meta_line(item))}</span></td></tr>'
-            for n, item in enumerate(section.items, 1))
-        blocks.append(
-            f'<h2 style="font-size:18px;margin:28px 0 4px;color:#111827">{esc(section.platform)}</h2>'
-            f'<p style="font-size:12px;color:#6b7280;margin:0 0 6px">{esc(section.note)}</p>'
-            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{rows}</table>')
-    return (
-        '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
-        '<body style="margin:0;background:#ffffff;font-family:\'Malgun Gothic\',\'Apple SD Gothic Neo\',sans-serif">'
-        '<div style="max-width:680px;margin:0 auto;padding:20px">'
-        f'<h1 style="font-size:21px;color:#111827;margin:0">{esc(heading)}</h1>{"".join(blocks)}'
-        f'<p style="font-size:12px;color:#6b7280;line-height:1.6;margin-top:28px">{esc(FOOTER)}</p>'
-        "</div></body></html>")
+def render_html(section: Section, heading: str, notice: str) -> str:
+    esc, blocks, n = html.escape, [], 0
+    for topic, items in grouped(section):
+        blocks.append(f"<h2>{esc(topic)} {len(items)}건</h2>")
+        for item in items:
+            n += 1
+            bold, body = description(item)
+            detail = f'<p class="d">{f"<b>{esc(bold)}</b><br>" if bold else ""}{esc(body)}</p>' if body else ""
+            blocks.append(f'<div class="i">{n}. <a href="{esc(item.url)}">{esc(item.title)}</a>'
+                          f'<p class="m">[{esc(topic)}] {esc(meta_line(item))}</p>{detail}</div>')
+    notes = "".join(f'<p class="m">{esc(t)}</p>' for t in (section.note, notice) if t)
+    return ('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><style>{STYLE}</style></head>'
+            f'<body><div class="w"><h1>{esc(heading)}</h1>{notes}{"".join(blocks)}'
+            f'<p class="m" style="margin-top:28px">{esc(FOOTER)}</p></div></body></html>')
 
 
-def build_message(sections: list[Section], sender: str, recipient: str) -> EmailMessage:
+def build_messages(sections: list[Section], sender: str, recipient: str, notice: str = "") -> list[EmailMessage]:
+    """플랫폼마다 한 통씩 만든다. Gmail은 본문이 약 102KB를 넘으면 뒷부분을 접기 때문이다."""
     now = datetime.now(KST)
-    total = sum(len(s.items) for s in sections)
     day = f"{now:%Y-%m-%d} ({'월화수목금토일'[now.weekday()]})"
-    heading = f"{day} AI · China Tech · 풍경 {total}건"
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = f"[데일리 브리핑] {heading}", sender, recipient
-    msg.set_content(render_text(sections, heading))
-    msg.add_alternative(render_html(sections, heading), subtype="html")
-    return msg
+    messages = []
+    for n, section in enumerate(sections, 1):
+        heading = f"{section.platform} 소식 {len(section.items)}건 · {day}"
+        msg = EmailMessage()
+        msg["Subject"] = f"[데일리 브리핑 {n}/{len(sections)}] {heading}"
+        msg["From"], msg["To"] = sender, recipient
+        msg.set_content(render_text(section, heading, notice))
+        msg.add_alternative(render_html(section, heading, notice), subtype="html")
+        messages.append(msg)
+    return messages
 
 
 # ── 발송 ────────────────────────────────────────────────────────────────
-def send(msg: EmailMessage, sender: str, password: str) -> None:
-    for attempt in range(1, 4):
+def send(messages: list[EmailMessage], sender: str, password: str) -> int:
+    """보낸 통수를 돌려준다. 중간에 끊기면 다시 접속해 남은 메일부터 이어서 보낸다."""
+    sent, failures = 0, 0
+    while sent < len(messages):
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
                 smtp.login(sender, password)
-                smtp.send_message(msg)
-            return
+                while sent < len(messages):
+                    smtp.send_message(messages[sent])
+                    sent += 1
         except smtplib.SMTPAuthenticationError:
-            raise  # 비밀번호가 틀리면 다시 해도 소용없다
+            log.error("Gmail 로그인 실패: GMAIL_ADDRESS와 16자리 앱 비밀번호(GMAIL_APP_PASSWORD)를 확인하세요.")
+            break  # 비밀번호가 틀리면 다시 해도 소용없다
         except (smtplib.SMTPException, OSError) as exc:
-            log.warning("발송 %d번째 시도 실패 (%s)", attempt, type(exc).__name__)
-            if attempt == 3:
-                raise
-            time.sleep(5 * attempt)
+            failures += 1
+            log.warning("발송 실패 %d번째 (%s), %d통 보냄", failures, type(exc).__name__, sent)
+            if failures == 3:
+                break
+            time.sleep(5 * failures)
+    return sent
 
 
 def main() -> int:
@@ -462,27 +544,21 @@ def main() -> int:
 
     seen = load_seen()
     sections = build_sections(seen)
+    notice = explain([i for s in sections for i in s.items], os.getenv("GEMINI_API_KEY", "").strip())
     if args.dry_run:
-        msg = build_message(sections, "sender@example.com", "recipient@example.com")
         out = ROOT / "out"
         out.mkdir(exist_ok=True)
-        (out / "preview.txt").write_text(msg.get_body(("plain",)).get_content(), "utf-8")
-        (out / "preview.html").write_text(msg.get_body(("html",)).get_content(), "utf-8")
+        for n, msg in enumerate(build_messages(sections, "sender@example.com", "recipient@example.com", notice), 1):
+            (out / f"preview{n}.txt").write_text(msg.get_body(("plain",)).get_content(), "utf-8")
+            (out / f"preview{n}.html").write_text(msg.get_body(("html",)).get_content(), "utf-8")
         log.info("미리보기를 %s 폴더에 저장했습니다. 메일은 보내지 않았습니다.", out)
         return 0
 
-    msg = build_message(sections, env["GMAIL_ADDRESS"], env["RECIPIENT_EMAIL"])
-    try:
-        send(msg, env["GMAIL_ADDRESS"], env["GMAIL_APP_PASSWORD"].replace(" ", ""))
-    except smtplib.SMTPAuthenticationError:
-        log.error("Gmail 로그인 실패: GMAIL_ADDRESS와 16자리 앱 비밀번호(GMAIL_APP_PASSWORD)를 확인하세요.")
-        return 1
-    except (smtplib.SMTPException, OSError) as exc:
-        log.error("메일 발송 실패: %s", type(exc).__name__)
-        return 1
-    save_seen(seen, sections)
-    log.info("메일을 보냈습니다: %d건", sum(len(s.items) for s in sections))
-    return 0
+    messages = build_messages(sections, env["GMAIL_ADDRESS"], env["RECIPIENT_EMAIL"], notice)
+    sent = send(messages, env["GMAIL_ADDRESS"], env["GMAIL_APP_PASSWORD"].replace(" ", ""))
+    save_seen(seen, sections[:sent])
+    log.info("메일 %d통 중 %d통을 보냈습니다.", len(messages), sent)
+    return 0 if sent == len(messages) else 1
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ concurrency:
 jobs:
   send-digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20   # 수집 1분 + 한국어 설명 최대 9분 + 발송
     steps:
       - name: 저장소 내려받기
         uses: actions/checkout@v7
@@ -66,11 +66,12 @@ jobs:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # 한국어 설명용. 없어도 메일은 나간다
           USE_GOOGLE_NEWS: ${{ vars.USE_GOOGLE_NEWS }}
         run: python src/main.py
 
       - name: 발송 기록 저장
-        if: steps.gate.outputs.go == 'true'
+        if: ${{ !cancelled() && steps.gate.outputs.go == 'true' }}   # 일부만 발송됐어도 남긴다
         uses: actions/cache/save@v6
         with:
           path: data/seen.json
