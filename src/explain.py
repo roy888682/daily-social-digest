@@ -15,7 +15,9 @@ import requests
 log = logging.getLogger("digest")
 KST = timezone(timedelta(hours=9))
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
-MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]  # 한도에 걸리면 다음 모델로
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]  # 앞에서부터 쓰고, 막히면 다음 모델로
+THINKING = {"gemini-3.8-flash": "low"}  # 기본값(medium)으로는 10건에 1분 가까이 걸린다
+REST = 60  # 초. 막힌 모델은 이만큼 쉬게 한 뒤 다시 쓴다
 BATCH = 10  # 한 번에 설명할 게시물 수(150건 = 15회 호출)
 TIME_LIMIT = 9 * 60  # 초. 넘으면 남은 글은 원문만 싣는다
 GIVE_UP = 9  # 연속 실패가 이만큼 쌓이면 오늘 한도가 끝난 것으로 보고 멈춘다
@@ -60,24 +62,26 @@ def is_cut(text: str) -> bool:
     return len(text) > 200 and not text.split()[-1].startswith(("#", "@")) and (text[-1].isalnum() or text[-1] in ",:;-")
 
 
-def payload(batch: list[tuple[int, object]]) -> dict:
+def payload(batch: list[tuple[int, object]], model: str = "") -> dict:
     posts = []
     for n, i in batch:
         text = i.text or i.title
         posts.append({"id": n, "platform": i.platform, "topic": i.topic, "text": text, "cut": is_cut(text),
                       "posted": f"{i.published.astimezone(KST):%Y-%m-%d}" if i.published else None})
     task = {"today": f"{datetime.now(KST):%Y-%m-%d}", "posts": posts}
+    thinking = {"thinkingConfig": {"thinkingLevel": THINKING[model]}} if model in THINKING else {}
     return {
         "systemInstruction": {"parts": [{"text": PROMPT}]},
         "contents": [{"role": "user", "parts": [{"text": json.dumps(task, ensure_ascii=False)}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": SCHEMA,
-                             "maxOutputTokens": 16384},
+                             "maxOutputTokens": 16384, **thinking},
     }
 
 
 def ask(key: str, model: str, batch: list[tuple[int, object]]) -> int:
     """한 묶음을 설명받아 item에 적고, 설명이 붙은 건수를 돌려준다."""
-    res = requests.post(URL.format(model), headers={"x-goog-api-key": key}, json=payload(batch), timeout=(5, 120))
+    res = requests.post(URL.format(model), headers={"x-goog-api-key": key}, json=payload(batch, model),
+                        timeout=(5, 60))
     if "VERIFICATION_REQUIRED" in res.text:
         raise KeyRejected("Gemini 프로젝트 확인이 필요합니다. aistudio.google.com/projects에서 Verify project를 누르세요.")
     if res.status_code in (401, 403) or (res.status_code == 400 and "API_KEY" in res.text):
@@ -98,30 +102,32 @@ def explain(items: list, key: str, limit: float = TIME_LIMIT) -> str:
     """모든 글에 설명을 붙인다. 메일에 적을 안내 문구를 돌려준다(문제가 없으면 빈 문자열)."""
     if not key:
         return "한국어 설명이 꺼져 있습니다. 저장소 Secrets에 GEMINI_API_KEY를 등록하면 다음 메일부터 붙습니다."
-    models, deadline, misses = list(MODELS), time.monotonic() + limit, 0
+    ready, deadline, misses = dict.fromkeys(MODELS, 0.0), time.monotonic() + limit, 0  # ready: 모델을 다시 써도 되는 시각
     try:
         for size in (BATCH, 3):  # 두 번째 바퀴는 빠진 글만 작은 묶음으로 다시 묻는다
             todo = [(n, i) for n, i in enumerate(items) if not i.detail]
             for start in range(0, len(todo), size):
                 batch = todo[start:start + size]
-                for attempt in range(3):
-                    if time.monotonic() > deadline or misses >= GIVE_UP or not models:
+                for _ in range(4):
+                    now = time.monotonic()
+                    if now > deadline or misses >= GIVE_UP or not ready:
                         raise TimeoutError
+                    model = min(ready, key=lambda m: max(ready[m] - now, 0))  # 지금 쓸 수 있는 모델 중 맨 앞
+                    time.sleep(max(ready[model] - now, 0))
                     try:
-                        done = ask(key, models[0], batch)
+                        done = ask(key, model, batch)
                         misses = 0
-                        log.info("한국어 설명 %d/%d건 (%s)", done, len(batch), models[0])
+                        log.info("한국어 설명 %d/%d건 (%s)", done, len(batch), model)
                         time.sleep(4)  # 분당 호출 한도
                         break
                     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
                         misses += 1
                         status = getattr(getattr(exc, "response", None), "status_code", None)
-                        log.warning("설명 요청 실패: %s, %s", models[0], f"HTTP {status}" if status else type(exc).__name__)
+                        log.warning("설명 요청 실패: %s, %s", model, f"HTTP {status}" if status else type(exc).__name__)
                         if status == 404:
-                            models.pop(0)  # 없어진 모델
-                        elif attempt:
-                            models.append(models.pop(0))
-                        time.sleep(15 if status == 429 else 3)
+                            ready.pop(model)  # 없어진 모델
+                        else:  # 서버가 막힌 것이 아니라 답이 이상한 것이면 잠깐만 다른 모델로 넘긴다
+                            ready[model] = time.monotonic() + (REST if isinstance(exc, requests.RequestException) else 5)
     except KeyRejected as exc:
         log.error("%s", exc)
         return f"한국어 설명을 붙이지 못했습니다. {exc}"

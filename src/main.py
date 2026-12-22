@@ -299,8 +299,11 @@ def collect_photos() -> list[Item]:
         except Exception as exc:
             log.warning("풍경 사진 분류 1개 실패 (%s: %s)", type(exc).__name__, str(exc)[:60])
         time.sleep(1)  # 연달아 요청하면 잠시 거절당한다
-    picks = random.sample(sorted(ids), min(len(ids), 200))
+    picks = random.sample(sorted(ids), min(len(ids), 400))
     for start in range(0, len(picks), 50):
+        if len(photos) >= 3 * PHOTOS_PER_MAIL * len(PLATFORMS):  # 지난 메일에 실은 사진을 빼고도 남을 만큼
+            break
+        pause = 1
         try:
             pages = fetch(api, base | {
                 "prop": "imageinfo", "pageids": "|".join(map(str, picks[start:start + 50])), "iiurlwidth": 500,
@@ -309,7 +312,8 @@ def collect_photos() -> list[Item]:
             photos += [photo for photo in map(photo_item, pages) if photo]
         except Exception as exc:
             log.warning("풍경 사진 정보 1묶음 실패 (%s: %s)", type(exc).__name__, str(exc)[:60])
-        time.sleep(1)
+            pause = 15
+        time.sleep(pause)
     random.shuffle(photos)
     return photos
 
