@@ -98,7 +98,8 @@ TOPIC_RULES = (
     (SCENERY, re.compile(
         # Sunset/Sunrise는 지명·회사명·방송 제목으로도 쓰여서, 소문자이거나 장소가 이어질 때만 인정한다
         r"\b(?:sunset|sunrise)s?\b|\b(?:Sunset|Sunrise)s? (?:over|at|on|from|in|behind|photo\w*)\b"
-        r"|(?i:#(?:sunset|sunrise|landscape)\w*|\b(?:landscape photo\w*|scenery|scenic|mountain (?:view|range|lake)s?"
+        r"|\b[Mm]ountain (?:view|range|lake)s?\b"  # 대문자 Mountain Lake, Mountain View는 시설과 도시 이름
+        r"|(?i:#(?:sunset|sunrise|landscape)\w*|\b(?:landscape photo\w*|scenery|scenic"
         r"|waterfalls?|northern lights|aurora borealis|seascapes?|nature photography)\b)|풍경|노을|일출")),
 )
 SCENERY_NOISE = re.compile(
@@ -109,7 +110,7 @@ SCENERY_NOISE = re.compile(
 SPAM = re.compile(
     r"\b(for sale|whatsapp|dm (?:me|us|ur)|order now|call now|giveaway|airdrop|casino|promo code|discount"
     r"|in stock|free shipping|link in bio|follow (?:me|us|for more|@\w+)|join me live|service month|unboxing"
-    r"|warranty|laki|namba|nsfw|onlyfans)\b", re.I)
+    r"|warranty|laki|namba|nsfw|onlyfans|long or short|\d+x leverage|copy trading)\b", re.I)
 
 
 @dataclass
@@ -226,8 +227,9 @@ STORY_COMMON = {w[:5] for w in (
 
 
 def story_words(item: Item) -> set[str]:
-    """같은 사건인지 견줄 낱말. 어미 차이를 줄이려고 앞 5글자만 쓴다."""
-    return {w[:5] for w in re.findall(r"[^\W\d_]{4,}", (item.text or item.title)[:300].lower())} - STORY_COMMON
+    """같은 사건인지 견줄 낱말(어미 차이를 줄이려고 앞 5글자만)과 k3.2, 5.6 같은 버전 이름."""
+    text = (item.text or item.title)[:300].lower()
+    return ({w[:5] for w in re.findall(r"[^\W\d_]{4,}", text)} - STORY_COMMON) | set(re.findall(r"\b[a-z]?\d+\.\d+\b", text))
 
 
 def same_story(a: set[str], b: set[str]) -> bool:
@@ -261,7 +263,11 @@ def from_hacker_news(platform: str) -> list[Item]:
         topic = classify(title) if title else None
         if topic and belongs_to(url, platform) and re.search(r"/(status|comments|s|post|p|reel)/", url):
             when = datetime.fromtimestamp(hit["created_at_i"], timezone.utc)
-            items.append(Item(platform, topic, title, url, "Hacker News", when, text=plain(hit.get("title"))))
+            text = plain(hit.get("title"))
+            slug = re.search(r"/comments/\w+/(\w+)", url)  # Reddit 주소에는 원래 글 제목이 들어 있다
+            if slug and title_key(slug[1])[2:30] not in title_key(title):
+                text += f"\n주소에 남은 원래 제목(문장부호 없음, 끝이 잘릴 수 있음): {slug[1].replace('_', ' ')}"
+            items.append(Item(platform, topic, title, url, "Hacker News", when, text=text))
     return items
 
 
@@ -278,7 +284,7 @@ def from_google_news(platform: str) -> list[Item]:
             continue
         for entry in entries:
             title = clean_title(entry.get("title"))
-            topic = classify(title) if title else None
+            topic = classify(title) if len(title) >= 25 else None  # 너무 짧은 글은 설명할 내용이 없다
             if topic == HOT != wanted:  # 주제 검색에 섞여 온 무관한 글은 인기 소식으로 치지 않는다
                 continue
             if topic and belongs_to(entry.get("source", {}).get("href", ""), platform):
@@ -381,7 +387,8 @@ def build_sections(seen: dict[str, str]) -> list[Section]:
                 continue
             if stories is not None and item.topic != SCENERY:
                 words = story_words(item)
-                if any(same_story(words, other) for other in stories):
+                crowded = any(w[-1].isdigit() and sum(w in s for s in stories) >= 2 for w in words)
+                if crowded or any(same_story(words, other) for other in stories):  # 같은 버전 이야기는 2건까지
                     continue
                 stories.append(words)
             used.update(keys)
