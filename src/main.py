@@ -52,12 +52,14 @@ PLATFORMS = {  # 이름: 원본으로 인정하는 도메인
 }
 # 저장소 변수 USE_GOOGLE_NEWS=false 로 Google 뉴스 RSS 경로를 끌 수 있다.
 USE_GOOGLE_NEWS = os.getenv("USE_GOOGLE_NEWS", "").strip().lower() != "false"
-NEWS_QUERY = {  # 플랫폼마다 6번 검색한다
+NEWS_QUERY = {  # 플랫폼마다 8번 검색한다
     AI: ('(OpenAI OR Anthropic OR ChatGPT OR "AI model" OR "Google Gemini")',),
     CHINA: ('(DeepSeek OR Unitree OR "Chinese AI" OR "China tech" OR "Chinese robot" OR "Huawei chip" OR "Alibaba Qwen")',
             '("Chinese EV" OR "Chinese tech" OR "China chip" OR ByteDance OR Tencent OR Xiaomi OR BYD OR Kimi)'),
     SCENERY: ('("landscape photography" OR "sunset over" OR "sunrise over" OR "beautiful sunset" OR "mountain lake")',
-              '("northern lights" OR "waterfall" OR "nature photography" OR "beautiful sunrise" OR "mountain view")'),
+              '("northern lights" OR "waterfall" OR "nature photography" OR "beautiful sunrise" OR "mountain view")',
+              '("cityscape" OR "city skyline" OR "city lights" OR "night view" OR "old town")',
+              '("street photography" OR "travel photography" OR "portrait photography")'),
     HOT: ('("breaking news" OR breaking OR viral)',),
 }
 # Threads에서 '페디버스 공유'를 켜서 Mastodon 공개 API로 읽을 수 있는 계정
@@ -73,10 +75,9 @@ SUBSTITUTE_FEEDS = {  # 플랫폼 글만으로 30건이 안 될 때 쓰는 대�
         "SCMP": "https://www.scmp.com/rss/36/feed",
     },
     SCENERY: {
-        "Flickr": "https://www.flickr.com/services/feeds/photos_public.gne"
-                  "?tags=landscape,sunset&tagmode=all&format=rss2",
-        "Wikimedia Commons": "https://commons.wikimedia.org/w/api.php"
-                             "?action=featuredfeed&feed=potd&feedformat=rss&language=en",
+        "Flickr 자연": "https://www.flickr.com/services/feeds/photos_public.gne?tags=landscape,sunset&tagmode=all&format=rss2",
+        "Flickr 도시": "https://www.flickr.com/services/feeds/photos_public.gne?tags=cityscape&format=rss2",
+        "Flickr 인물": "https://www.flickr.com/services/feeds/photos_public.gne?tags=people,landscape&tagmode=all&format=rss2",
     },
     HOT: {
         "연합뉴스": "https://www.yna.co.kr/rss/news.xml",
@@ -86,11 +87,35 @@ SUBSTITUTE_FEEDS = {  # 플랫폼 글만으로 30건이 안 될 때 쓰는 대�
 
 # 풍경 구역에 넣는 사진 미리보기. Wikimedia Commons에서 심사를 거친 사진 분류만 쓴다.
 PHOTOS_PER_MAIL = 10
-PHOTO_TIME = 2 * 60  # 초. 사진 설명에 쓰는 최대 시간
-PHOTO_CATEGORIES = (
-    "Featured pictures of landscapes", "Featured pictures of mountains", "Featured pictures of lakes",
-    "Featured pictures of sunsets", "Featured pictures of waterfalls", "Featured pictures of coasts",
-    "Quality images of landscapes", "Quality images of sunsets")
+PHOTO_CATEGORIES = {  # 종류: (모을 장수, 분류). AI가 보고 빼는 사진이 있어 실을 50장보다 넉넉히 75장을 모은다
+    "자연": (22, ("Featured pictures of landscapes", "Featured pictures of mountains", "Featured pictures of lakes",
+                "Featured pictures of waterfalls", "Featured pictures of coasts", "Featured pictures of beaches",
+                "Featured pictures of forests", "Featured pictures of sunrises", "Quality images of landscapes")),
+    "도시": (22, ("Featured pictures of cityscapes", "Featured pictures of skylines", "Featured pictures of bridges",
+                "Quality images of cityscapes", "Quality images of streets", "Quality images of skyscrapers")),
+    "인물": (31, ("Quality images of people", "Quality images of hiking", "Quality images of fishing",
+                "Quality images of boats", "Featured pictures of agriculture")),
+}
+PEOPLE = re.compile(  # 인물 분류에는 증명사진이나 행사 사진도 많아서, 풍경 속 사람을 설명한 사진만 쓴다
+    r"\b(hik(?:ers?|ing) (?!trail|path|route|sign|and foot)|trekkers?|climbers?|mountaineers?|fisher(?:man|men|women|woman)"
+    r"|farmers?|harvest\w*|walkers?|walking|strolling|surfers?|swimmers?|bathers?|cyclists?|rowers?|kayak\w*|canoe\w*|sailors?"
+    r"|skiers?|tourists?|visitors?|villagers?|travell?ers?|pilgrims?|monks?|nomads?|hawkers?|vendors?"
+    r"|(?:people|persons?|m[ae]n|wom[ae]n|boys?|girls?|child(?:ren)?|couple|family|friends)"
+    r" (?:\w+ing|at|on|in|by|near|along|with|from))\b", re.I)
+COLLECT_TIME, LOOK_TIME, PHOTO_TIME = 3 * 60, 4 * 60, 2 * 60  # 초. 사진 모으기, AI가 사진 보기, 못 본 사진의 제목 풀이
+SPARE = 10  # 그림이 있는 풍경 글에서 동물이 나올 때 바꿔 넣을 여분
+ANIMAL = re.compile(  # 풍경에서는 동물이 나오는 글과 사진을 모두 뺀다
+    r"\b(animals?|wildlife|fauna|zoo\w*|safari|livestock|cattle|cows?|calf|calves|bulls?|oxen|ox|buffalo(?:es)?|bisons?|yaks?|horses?"
+    r"|pon(?:y|ies)|donkeys?|mules?|camels?|llamas?|alpacas?|sheep|lambs?|goats?|pigs?|boars?|deers?|chital|elks?|moose|reindeers?"
+    r"|caribous?|antelopes?|gazelles?|impalas?|zebras?|giraffes?|elephants?|rhino\w*|hippo\w*|lions?|tigers?|leopards?|cheetahs?"
+    r"|jaguars?|lynx|cats?|kittens?|dogs?|pupp(?:y|ies)|pets?|wol(?:f|ves)|fox(?:es)?|bears?|pandas?|monkeys?|macaques?|apes?|gorillas?"
+    r"|kangaroos?|koalas?|rabbits?|hares?|squirrels?|marmots?|beavers?|otters?|hedgehogs?|badgers?|mouse|mice|rats?|bats?|ibex\w*|chamois"
+    r"|birds?|\w*birds?|ducks?|geese|goose|swans?|\w*gulls?|pigeons?|doves?|crows?|ravens?|owls?|hawks?|falcons?|eagles?|vultures?"
+    r"|storks?|herons?|egrets?|pelicans?|flamingos?|penguins?|parrots?|peacocks?|puffins?|chickens?|roosters?|hens?|ostrich\w*"
+    r"|snakes?|lizards?|geckos?|iguanas?|crocodiles?|alligators?|turtles?|tortoises?|frogs?|toads?|fish|fishes|sharks?|whales?"
+    r"|dolphins?|seals?|sea lions?|walrus\w*|crabs?|lobsters?|octopus\w*|jellyfish|corals?|snails?|insects?|butterfl(?:y|ies)|moths?"
+    r"|dragonfl(?:y|ies)|bees?|beetles?|ants?|spiders?|herds?|flocks?|shepherds?|grazing)\b"
+    r"|동물|강아지|고양이|야생|조류|철새|갈매기|물고기|곤충|나비|가축", re.I)
 
 # ── 주제 판별(제목 기준, 위에서부터 먼저 맞는 주제) ─────────────────────
 TOPIC_RULES = (
@@ -108,13 +133,15 @@ TOPIC_RULES = (
         # Sunset/Sunrise는 지명·회사명·방송 제목으로도 쓰여서, 소문자이거나 장소가 이어질 때만 인정한다
         r"\b(?:sunset|sunrise)s?\b|\b(?:Sunset|Sunrise)s? (?:over|at|on|from|in|behind|photo\w*)\b"
         r"|\b[Mm]ountain (?:view|range|lake)s?\b"  # 대문자 Mountain Lake, Mountain View는 시설과 도시 이름
-        r"|(?i:#(?:sunset|sunrise|landscape)\w*|\b(?:landscape photo\w*|scenery|scenic"
-        r"|waterfalls?|northern lights|aurora borealis|seascapes?|nature photography)\b)|풍경|노을|일출")),
+        r"|\bskylines?\b|\b(?:City )?Skyline (?:at|of|over|from)\b"  # 대문자 Skyline은 자동차 이름으로도 쓰인다
+        r"|(?i:#(?:sunset|sunrise|landscape|cityscape|streetphoto)\w*|\b(?:landscape photo\w*|scenery|scenic"
+        r"|cityscapes?|city lights|night views?|old town|(?:street|travel|portrait) photography"
+        r"|waterfalls?|northern lights|aurora borealis|seascapes?|nature photography)\b)|풍경|노을|일출|야경")),
 )
 SCENERY_NOISE = re.compile(
     r"\b(bingo|vehicle|blvd|boulevard|lane|traffic|uv index|forecast|game|gaming|murder|police|killed|crash"
     r"|shooting|election|mortgage|realtor|apartment|sq ?ft|tickets?|concert|album|episode|season \d"
-    r"|jewel\w*|choker|necklace|earrings?|dress|makeup|wedding|fashion|portrait|oil on|acrylic|canvas|how to draw"
+    r"|jewel\w*|choker|necklace|earrings?|dress|makeup|wedding|fashion|prompt|nissan|oil on|acrylic|canvas|how to draw"
     r"|hospice|nursing|lunch|dinner|musicfest|festival|venue)\b", re.I)
 SPAM = re.compile(
     r"\b(for sale|whatsapp|dm (?:me|us|ur)|order now|call now|giveaway|airdrop|casino|promo code|discount"
@@ -136,6 +163,10 @@ class Item:
     detail: str = ""
     image: str = ""  # 미리보기 그림 주소
     full: str = ""  # 미리보기를 누르면 열리는 큰 이미지. 비어 있으면 원본 글을 연다
+    kind: str = ""  # 풍경 그림의 종류: 자연, 도시, 인물(동물과 기타는 싣지 않는다)
+    checked: bool = False  # AI가 그림을 직접 봤는지
+    data: bytes = field(default=b"", repr=False)  # AI에게 보여 줄 그림
+    mime: str = ""
 
 
 @dataclass
@@ -222,12 +253,14 @@ def clean_title(raw: str) -> str:
     return text
 
 
-def classify(text: str) -> str | None:
-    """주제를 고른다. 맞는 주제가 없으면 HOT, 광고성 글이면 None."""
+def classify(text: str, body: str = "") -> str | None:
+    """주제를 고른다. 맞는 주제가 없으면 HOT, 광고성 글이나 (본문까지 보아) 동물이 나오는 풍경 글이면 None."""
     if SPAM.search(text):
         return None
     for topic, rule in TOPIC_RULES:
         if rule.search(text):
+            if topic == SCENERY and ANIMAL.search(f"{text} {body}"):
+                return None
             return HOT if topic == SCENERY and SCENERY_NOISE.search(text) else topic
     return HOT
 
@@ -283,53 +316,120 @@ def feed_image(entry) -> tuple[str, str]:
         if url.startswith("https://"):
             if host_of(url) == "live.staticflickr.com":
                 return re.sub(r"_b\.jpg$", "_z.jpg", url), url
-            return url, "" if url in small or "px-" in url else url  # 작은 그림뿐이면 원본 페이지를 연다
+            return url, "" if url in small else url  # 작은 그림뿐이면 원본 페이지를 연다
     return "", ""
 
 
-def collect_photos() -> list[Item]:
-    """Wikimedia Commons의 풍경 사진을 무작위로 고른다. 실패해도 예외를 밖으로 내보내지 않는다."""
-    api, base = "https://commons.wikimedia.org/w/api.php", {"action": "query", "format": "json", "formatversion": 2}
-    ids, photos = set(), []
-    for category in PHOTO_CATEGORIES:
+def commons(**params) -> dict:
+    """Wikimedia Commons에 묻는다. 연달아 물으면 거절당하므로 2초씩 띄우고, 거절당하면 15초 뒤 한 번 더 묻는다."""
+    error: Exception | None = None
+    for rest in (2, 15):
+        time.sleep(rest)
         try:
-            pages = fetch(api, base | {"list": "categorymembers", "cmtitle": f"Category:{category}", "cmtype": "file",
-                                       "cmprop": "ids", "cmlimit": 500}).json()["query"]["categorymembers"]
-            ids |= {page["pageid"] for page in pages}
+            return fetch("https://commons.wikimedia.org/w/api.php",
+                         {"action": "query", "format": "json", "formatversion": 2, **params}).json()["query"]
         except Exception as exc:
-            log.warning("풍경 사진 분류 1개 실패 (%s: %s)", type(exc).__name__, str(exc)[:60])
-        time.sleep(1)  # 연달아 요청하면 잠시 거절당한다
-    picks = random.sample(sorted(ids), min(len(ids), 400))
-    for start in range(0, len(picks), 50):
-        if len(photos) >= 3 * PHOTOS_PER_MAIL * len(PLATFORMS):  # 지난 메일에 실은 사진을 빼고도 남을 만큼
-            break
-        pause = 1
-        try:
-            pages = fetch(api, base | {
-                "prop": "imageinfo", "pageids": "|".join(map(str, picks[start:start + 50])), "iiurlwidth": 500,
-                "iiprop": "url|size|mime|extmetadata", "iiextmetadatalanguage": "en",
-                "iiextmetadatafilter": "ImageDescription|Artist|LicenseShortName"}).json()["query"]["pages"]
-            photos += [photo for photo in map(photo_item, pages) if photo]
-        except Exception as exc:
-            log.warning("풍경 사진 정보 1묶음 실패 (%s: %s)", type(exc).__name__, str(exc)[:60])
-            pause = 15
-        time.sleep(pause)
+            error = exc
+    raise error
+
+
+def collect_photos(seen=()) -> list[Item]:
+    """Wikimedia Commons에서 자연·도시·인물 사진을 무작위로 고른다. 실패해도 예외를 밖으로 내보내지 않는다."""
+    photos, used, deadline = [], set(seen), time.monotonic() + COLLECT_TIME
+    for kind, (need, categories) in PHOTO_CATEGORIES.items():
+        ids, found = set(), []
+        for category in categories if kind == "인물" else random.sample(categories, 2):  # 날마다 다른 분류를 섞는다
+            try:
+                pages = commons(list="categorymembers", cmtitle=f"Category:{category}", cmtype="file", cmprop="ids",
+                                cmlimit=500, cmdir=random.choice(("asc", "desc")))["categorymembers"]
+                ids |= {page["pageid"] for page in pages}
+            except Exception as exc:
+                log.warning("%s 사진 분류 1개 실패 (%s: %s)", kind, type(exc).__name__, str(exc)[:60])
+        picks = random.sample(sorted(ids), len(ids))
+        for start in range(0, min(len(picks), 500), 50):
+            if len(found) >= need or time.monotonic() > deadline:
+                break
+            try:
+                pages = commons(prop="imageinfo", pageids="|".join(map(str, picks[start:start + 50])), iiurlwidth=500,
+                                iiprop="url|size|mime|extmetadata", iiextmetadatalanguage="en",
+                                iiextmetadatafilter="ImageDescription|Artist|LicenseShortName|Categories")["pages"]
+                for photo in filter(None, (photo_item(page, kind) for page in pages)):
+                    keys = {url_key(photo.url), title_key(photo.title)}  # 같은 장면을 연달아 찍은 사진은 제목이 같다
+                    if not keys & used:
+                        used |= keys
+                        found.append(photo)
+            except Exception as exc:
+                log.warning("%s 사진 정보 1묶음 실패 (%s: %s)", kind, type(exc).__name__, str(exc)[:60])
+        photos += found[:need]
     random.shuffle(photos)
     return photos
 
 
-def photo_item(page: dict) -> Item | None:
+def photo_item(page: dict, kind: str = "자연") -> Item | None:
     info = page["imageinfo"][0]
     if info["mime"] != "image/jpeg" or info["width"] <= 1920 or not 1.25 <= info["width"] / info["height"] <= 2:
         return None  # 작은 사진, 그리고 두 줄 배열에서 크기가 어긋나는 세로 사진과 파노라마는 뺀다
-    meta = {k: re.sub(r"\( | (?=[,.)])", lambda x: x[0].strip(), plain(str(v.get("value") or ""))).replace("(category)", "").strip()
-            for k, v in info.get("extmetadata", {}).items()}  # 링크 태그를 지운 자리에 남은 빈칸 정리
+    raw = {k: str(v.get("value") or "") for k, v in info.get("extmetadata", {}).items()}
+    meta = {k: re.sub(r"\( | (?=[,.)])", lambda x: x[0].strip(), plain(v)).replace("(category)", "").strip()
+            for k, v in raw.items()}  # 링크 태그를 지운 자리에 남은 빈칸 정리
     name = page["title"].removeprefix("File:").rsplit(".", 1)[0]
     about, thumb = meta.get("ImageDescription", ""), info["thumburl"].split("?")[0]
+    if ANIMAL.search(f"{name} {about} {raw.get('Categories', '')}".replace("_", " ")):
+        return None
+    if kind == "인물" and not PEOPLE.search(f"{name} {about}"):
+        return None
     full = thumb.replace("/500px-", "/1920px-")  # 원본 파일은 수십 MB라 1920px로 줄인 그림을 연다
     credit = " · ".join(x for x in (plain(meta.get("Artist", ""), 40), meta.get("LicenseShortName", "")) if x)
     return Item("Wikimedia Commons", SCENERY, plain(about, 80) or name, info["descriptionurl"],
-                credit or "Wikimedia Commons", text=f"{name}\n{about}".strip(), image=thumb, full=full)
+                credit or "Wikimedia Commons", text=f"{name}\n{about}".strip(), image=thumb, full=full, kind=kind)
+
+
+def load_picture(item: Item) -> None:
+    """AI에게 보여 줄 그림을 내려받는다. 못 받으면 비워 둔다."""
+    try:
+        res = fetch(item.image)
+        mime = res.headers.get("Content-Type", "").split(";")[0]
+        if mime in ("image/jpeg", "image/png", "image/webp") and len(res.content) < 3_000_000:
+            item.data, item.mime = res.content, mime
+    except Exception as exc:
+        log.warning("그림 1장을 받지 못함 (%s)", type(exc).__name__)
+
+
+def check_scenery(sections: list[Section], key: str) -> str:
+    """풍경 그림을 AI가 직접 보게 해 동물 사진을 뺀다. 남은 사진은 자연·도시·인물이 고르게 섞이도록 나눠 싣는다.
+
+    AI가 보지 못한 그림은 동물이 있을 수 있어 싣지 않고, 몇 장을 뺐는지 알리는 문구를 돌려준다.
+    """
+    scenic = [i for s in sections for i in s.items if i.topic == SCENERY and i.image]  # 분류가 덜 정확한 쪽부터 본다
+    scenic += [p for s in sections for p in s.photos]
+    if key:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(load_picture, scenic))
+        explain([i for i in scenic if i.data], key, LOOK_TIME, look=True)
+    natives = {id(i) for s in sections for i in s.items if not i.substitute}
+    for item in scenic:
+        item.data = b""
+        if id(item) in natives:  # 플랫폼 글은 그림이 아니라 글을 근거로 설명한다
+            item.headline = item.detail = ""
+    log.info("풍경 그림 %d장 중 %d장 확인, 동물 %d장과 풍경이 아닌 %d장 제외", len(scenic), sum(i.checked for i in scenic),
+             sum(i.kind == "동물" for i in scenic), sum(i.kind == "기타" and id(i) not in natives for i in scenic))
+
+    unseen = [i for i in scenic if not i.checked]
+    for item in unseen:
+        item.image = item.full = ""
+    count: dict[str, int] = {}
+    ranked = []
+    for photo in (p for s in sections for p in s.photos if p.checked and p.kind not in ("동물", "기타")):
+        count[photo.kind] = count.get(photo.kind, 0) + 1
+        ranked.append((count[photo.kind], photo.kind, photo))
+    photos = [photo for _, _, photo in sorted(ranked, key=lambda x: x[:2])]  # 종류마다 한 장씩 돌아가며
+    for n, section in enumerate(sections):
+        section.photos = photos[n::len(sections)][:PHOTOS_PER_MAIL]
+        keep = [i for i in section.items if i.kind != "동물" and not (i.substitute and i.kind == "기타")]
+        spare = sorted((i for i in keep if i.substitute and i.topic == SCENERY), key=lambda i: not i.checked)
+        extra = {id(i) for i in spare[max(len(spare) - max(len(keep) - PER_PLATFORM, 0), 0):]}
+        section.items = [i for i in keep if id(i) not in extra]
+    return f"풍경 그림 {len(unseen)}장은 AI가 확인하지 못해 싣지 않았습니다. 동물이 있을 수 있기 때문입니다." if unseen else ""
 
 
 # ── 수집 경로 ────────────────────────────────────────────────────────────
@@ -365,17 +465,19 @@ def from_google_news(platform: str) -> list[Item]:
             log.warning("%s: Google 뉴스 검색 1건 실패 (%s)", platform, type(exc).__name__)
             error = exc
             continue
-        for entry in entries:
+        for rank, entry in enumerate(entries):
             title = clean_title(entry.get("title"))
-            topic = classify(title) if len(title) >= 25 else None  # 너무 짧은 글은 설명할 내용이 없다
+            topic = classify(title, plain(entry.get("title"))) if len(title) >= 25 else None  # 너무 짧은 글은 설명할 내용이 없다
             if topic == HOT != wanted:  # 주제 검색에 섞여 온 무관한 글은 인기 소식으로 치지 않는다
                 continue
             if topic and belongs_to(entry.get("source", {}).get("href", ""), platform):
-                items.append(Item(platform, topic, title, entry.link, "Google 뉴스", entry_time(entry),
-                                  text=plain(entry.get("title"))))
+                text = plain(entry.get("title"))
+                items.append((len(text) < 80, rank, Item(platform, topic, title, entry.link, "Google 뉴스",
+                                                         entry_time(entry), text=text)))
     if error and not items:
         raise error
-    return sorted(items, key=lambda i: len(i.text) < 80)  # 관련도 순서는 두되, 설명할 내용이 적은 글은 뒤로
+    # 검색어마다 관련도 순으로 번갈아 고르고, 설명할 내용이 적은 글은 뒤로 보낸다
+    return [item for _, _, item in sorted(items, key=lambda x: x[:2])]
 
 
 def from_fediverse(platform: str) -> list[Item]:
@@ -394,7 +496,7 @@ def from_fediverse(platform: str) -> list[Item]:
         for post in posts:
             when = datetime.fromisoformat(post["created_at"].replace("Z", "+00:00"))
             title = clean_title(post.get("content"))
-            topic = classify(title) if title else None
+            topic = classify(title, plain(post.get("content"))) if title else None
             if topic and when >= oldest and belongs_to(post.get("url") or "", platform):
                 likes = (post.get("favourites_count") or 0) + (post.get("reblogs_count") or 0)
                 linked = plain((post.get("card") or {}).get("description"))  # 글에 걸린 기사의 소개문
@@ -439,8 +541,9 @@ def collect_substitutes(topic: str) -> list[Item]:
             pool = []
             for entry in read_feed(url)[:40]:
                 summary = plain(entry.get("summary"))
-                title = clean_title(summary if name == "Wikimedia Commons" else entry.get("title"))
-                if title and not SPAM.search(title):
+                title = clean_title(entry.get("title"))
+                words = " ".join([title, summary, *(tag.get("term") or "" for tag in entry.get("tags", []))])
+                if title and not SPAM.search(title) and not (topic == SCENERY and ANIMAL.search(words)):
                     pool.append(Item("", topic, title, entry.link, name, entry_time(entry), substitute=True,
                                      text=f"{plain(entry.get('title'))}\n{summary}"))
                     pool[-1].image, pool[-1].full = feed_image(entry)
@@ -456,7 +559,7 @@ def build_sections(seen: dict[str, str]) -> list[Section]:
     with ThreadPoolExecutor(max_workers=8) as pool:
         native_jobs = {p: pool.submit(collect, p) for p in PLATFORMS}
         substitute_jobs = {t: pool.submit(collect_substitutes, t) for t in SUBSTITUTE_FEEDS}
-        photo_job = pool.submit(collect_photos)
+        photo_job = pool.submit(collect_photos, seen)
         native = {p: job.result() for p, job in native_jobs.items()}
         substitutes = {t: job.result() for t, job in substitute_jobs.items()}
         photos = photo_job.result()
@@ -501,13 +604,13 @@ def build_sections(seen: dict[str, str]) -> list[Section]:
                     break
             else:
                 break  # 대체 소식도 바닥났다
+        if any(i.image for i in chosen if i.topic == SCENERY):
+            chosen += take(substitutes[SCENERY], SPARE)  # 그림을 확인한 뒤 남는 만큼 다시 뺀다
         for item in chosen:
             item.platform = platform
         order = [*QUOTA, HOT]
         chosen.sort(key=lambda i: order.index(i.topic))
-        sections.append(Section(platform, chosen, take(photos, PHOTOS_PER_MAIL), failures))
-        log.info("%s: %s, 그림이 있는 글 %d건, 풍경 사진 %d장", platform, sections[-1].note,
-                 sum(bool(i.image) for i in chosen), len(sections[-1].photos))
+        sections.append(Section(platform, chosen, take(photos, len(photos) // len(PLATFORMS) + 1), failures))
     return sections
 
 
@@ -541,7 +644,8 @@ img{border:0;border-radius:6px;height:auto}.i{overflow:hidden}.t{float:right;wid
 .g td{width:50%;padding:0 6px 16px;vertical-align:top;font-size:13px;line-height:1.5}.g img{display:block;width:100%;margin:0 0 6px}"""
 FOOTER = ("한국어 설명은 AI(Gemini)가 게시물 본문만 보고 쓴 것이라 틀릴 수 있으니 중요한 내용은 원문을 확인하세요. "
           "Google 뉴스로 찾은 링크는 Google 주소를 거쳐 원본 게시물로 이동합니다. '대체' 표시는 해당 플랫폼 글이 아니라 "
-          "부족분을 채운 다른 출처의 소식입니다. 풍경 사진 미리보기는 Wikimedia Commons의 공개 사진입니다. x.com, Reddit, Instagram, "
+          "부족분을 채운 다른 출처의 소식입니다. 풍경 사진 미리보기는 Wikimedia Commons의 공개 사진이며, AI가 사진을 보고 동물이 "
+          "나온 것을 뺍니다. x.com, Reddit, Instagram, "
           "Facebook은 글의 이미지를 무료로 제공하지 않아 이 플랫폼의 글에는 미리보기가 없습니다. 글은 최근 2일(Reddit은 최근 7일) 안에서 골랐고, 순서는 각 경로의 추천 수 또는 관련도 기준이며 플랫폼의 실제 좋아요 순위가 아닙니다.")
 
 
@@ -581,7 +685,8 @@ def gallery(photos: list[Item]) -> str:
 
 
 def topic_title(topic: str, items: list[Item], section: Section) -> str:
-    photos = f" · 사진 미리보기 {len(section.photos)}장" if topic == SCENERY and section.photos else ""
+    kinds = ", ".join(f"{k} {n}" for k in PHOTO_CATEGORIES if (n := sum(p.kind == k for p in section.photos)))
+    photos = f" · 사진 미리보기 {len(section.photos)}장({kinds})" if topic == SCENERY and section.photos else ""
     return f"{topic} {len(items)}건{photos}"
 
 
@@ -672,7 +777,11 @@ def main() -> int:
     seen = load_seen()
     sections = build_sections(seen)
     key = os.getenv("GEMINI_API_KEY", "").strip()
-    notice = explain([i for s in sections for i in s.items], key)
+    looked = check_scenery(sections, key)
+    for section in sections:
+        log.info("%s: %s, 그림이 있는 글 %d건, %s", section.platform, section.note, sum(bool(i.image) for i in section.items),
+                 topic_title(SCENERY, [i for i in section.items if i.topic == SCENERY], section))
+    notice = " ".join(filter(None, (explain([i for s in sections for i in s.items], key), looked)))
     explain([p for s in sections for p in s.photos], key, PHOTO_TIME)  # 실패하면 사진의 영어 제목을 그대로 쓴다
     if args.dry_run:
         out = ROOT / "out"
@@ -680,6 +789,8 @@ def main() -> int:
         for n, msg in enumerate(build_messages(sections, "sender@example.com", "recipient@example.com", notice), 1):
             (out / f"preview{n}.txt").write_text(msg.get_body(("plain",)).get_content(), "utf-8")
             (out / f"preview{n}.html").write_text(msg.get_body(("html",)).get_content(), "utf-8")
+        for i in (i for s in sections for i in (*s.photos, *s.items) if i.topic == SCENERY and i.image):
+            log.info("풍경 | %s | %s | %s | %s", i.kind, "봄" if i.checked else "못 봄", i.headline or i.title, i.image)
         log.info("미리보기를 %s 폴더에 저장했습니다. 메일은 보내지 않았습니다.", out)
         return 0
 

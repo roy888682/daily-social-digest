@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '7 19-23,0-5 * * *'   # UTC. 한국 시각 04:07부터 14:07까지 매시간(하루 11번)
   workflow_dispatch:              # Actions 탭에서 수동 실행하면 시각과 관계없이 바로 발송
+    inputs:
+      dry_run:
+        description: 메일을 보내지 않고 시험만 하기
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # data/last-run.txt(오늘 발송 여부) 커밋용
@@ -19,7 +24,7 @@ concurrency:
 jobs:
   send-digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 20   # 수집 1분 + 한국어 설명 최대 9분 + 발송
+    timeout-minutes: 25   # 수집 최대 3분 + 사진 확인 최대 4분 + 한국어 설명 최대 11분 + 발송
     steps:
       - name: 저장소 내려받기
         uses: actions/checkout@v7
@@ -68,7 +73,7 @@ jobs:
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # 한국어 설명용. 없어도 메일은 나간다
           USE_GOOGLE_NEWS: ${{ vars.USE_GOOGLE_NEWS }}
-        run: python src/main.py
+        run: python src/main.py ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: 발송 기록 저장
         if: ${{ !cancelled() && steps.gate.outputs.go == 'true' }}   # 일부만 발송됐어도 남긴다
