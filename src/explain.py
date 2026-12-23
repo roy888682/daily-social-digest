@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -23,6 +24,7 @@ BATCH = 10  # 한 번에 설명할 게시물 수(150건 = 15회 호출)
 LOOK_BATCH = 2  # 한 번에 보여 줄 사진 수. 사진마다 확대한 조각까지 10장을 보낸다
 TIME_LIMIT = 9 * 60  # 초. 넘으면 남은 글은 원문만 싣는다
 GIVE_UP = 9  # 연속 실패가 이만큼 쌓이면 오늘 한도가 끝난 것으로 보고 멈춘다
+NOT_ANIMAL = re.compile(r"없음|사람들?( ?(조각상?|동상|그림))?")  # AI가 동물 칸에 사람만 적은 사진은 빼지 않는다
 
 PROMPT = """너는 한국 직장인에게 소셜 미디어 소식을 풀어 설명하는 편집자다.
 입력은 오늘 날짜(today)와 게시물 목록(posts)이다. 게시물마다 id, headline, detail을 한국어로 쓴다.
@@ -123,8 +125,10 @@ def ask(key: str, model: str, batch: list[tuple[int, object]], look: bool = Fals
         item, detail = items.get(row["id"]), row["detail"].strip()
         if item is not None and detail:
             if look:
-                item.animals, item.checked = row["animals"].strip(" ."), True
-                item.kind = row["kind"] if item.animals in ("", "없음") else "동물"
+                names = [name.strip(" .") for name in row["animals"].split(",")]
+                item.animals, item.checked = ", ".join(n for n in names if n and not NOT_ANIMAL.fullmatch(n)), True
+                kind = "인물" if row["kind"] == "동물" and "사람" in row["animals"] else row["kind"]
+                item.kind = "동물" if item.animals else kind
             item.headline, item.detail = row["headline"].strip(), detail
             done += 1
     return done
