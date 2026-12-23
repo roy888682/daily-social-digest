@@ -24,7 +24,7 @@ concurrency:
 jobs:
   send-digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 25   # 수집 최대 3분 + 사진 확인 최대 4분 + 한국어 설명 최대 11분 + 발송
+    timeout-minutes: 30   # 수집 최대 3분 + 사진 확인 최대 6분 + 한국어 설명 최대 11분 + 발송
     steps:
       - name: 저장소 내려받기
         uses: actions/checkout@v7

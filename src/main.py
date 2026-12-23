@@ -87,22 +87,23 @@ SUBSTITUTE_FEEDS = {  # 플랫폼 글만으로 30건이 안 될 때 쓰는 대�
 
 # 풍경 구역에 넣는 사진 미리보기. Wikimedia Commons에서 심사를 거친 사진 분류만 쓴다.
 PHOTOS_PER_MAIL = 10
-PHOTO_CATEGORIES = {  # 종류: (모을 장수, 분류). AI가 보고 빼는 사진이 있어 실을 50장보다 넉넉히 75장을 모은다
-    "자연": (22, ("Featured pictures of landscapes", "Featured pictures of mountains", "Featured pictures of lakes",
-                "Featured pictures of waterfalls", "Featured pictures of coasts", "Featured pictures of beaches",
-                "Featured pictures of forests", "Featured pictures of sunrises", "Quality images of landscapes")),
-    "도시": (22, ("Featured pictures of cityscapes", "Featured pictures of skylines", "Featured pictures of bridges",
-                "Quality images of cityscapes", "Quality images of streets", "Quality images of skyscrapers")),
-    "인물": (31, ("Quality images of people", "Quality images of hiking", "Quality images of fishing",
-                "Quality images of boats", "Featured pictures of agriculture")),
+PHOTO_GOAL = 80  # AI가 보고 빼는 사진이 있어 실을 50장보다 넉넉히 모은다
+PHOTO_CATEGORIES = {
+    "자연": ("Featured pictures of landscapes", "Featured pictures of mountains", "Featured pictures of lakes",
+           "Featured pictures of waterfalls", "Featured pictures of coasts", "Featured pictures of beaches",
+           "Featured pictures of forests", "Featured pictures of sunrises", "Quality images of landscapes"),
+    "도시": ("Featured pictures of cityscapes", "Featured pictures of skylines", "Featured pictures of bridges",
+           "Quality images of cityscapes", "Quality images of streets", "Quality images of skyscrapers"),
+    "인물": ("Quality images of people", "Quality images of hiking", "Quality images of boats", "Quality images of cycling",
+           "Quality images of paragliding", "Quality images of markets", "Featured pictures of agriculture"),
 }
 PEOPLE = re.compile(  # 인물 분류에는 증명사진이나 행사 사진도 많아서, 풍경 속 사람을 설명한 사진만 쓴다
-    r"\b(hik(?:ers?|ing) (?!trail|path|route|sign|and foot)|trekkers?|climbers?|mountaineers?|fisher(?:man|men|women|woman)"
-    r"|farmers?|harvest\w*|walkers?|walking|strolling|surfers?|swimmers?|bathers?|cyclists?|rowers?|kayak\w*|canoe\w*|sailors?"
+    r"\b(hik(?:ers?|ing) (?!trail|path|route|sign|and foot)|trekkers?|climbers?|mountaineers?|paraglid\w*"
+    r"|farmers?|harvest\w*|walkers?|walking|strolling|surfers?|swimmers?|bathers?|cyclists?|cycling|rowers?|kayak\w*|canoe\w*|sailors?"
     r"|skiers?|tourists?|visitors?|villagers?|travell?ers?|pilgrims?|monks?|nomads?|hawkers?|vendors?"
     r"|(?:people|persons?|m[ae]n|wom[ae]n|boys?|girls?|child(?:ren)?|couple|family|friends)"
     r" (?:\w+ing|at|on|in|by|near|along|with|from))\b", re.I)
-COLLECT_TIME, LOOK_TIME, PHOTO_TIME = 3 * 60, 4 * 60, 2 * 60  # 초. 사진 모으기, AI가 사진 보기, 못 본 사진의 제목 풀이
+COLLECT_TIME, LOOK_TIME, PHOTO_TIME = 3 * 60, 6 * 60, 2 * 60  # 초. 사진 모으기, AI가 사진 보기, 못 본 사진의 제목 풀이
 SPARE = 10  # 그림이 있는 풍경 글에서 동물이 나올 때 바꿔 넣을 여분
 ANIMAL = re.compile(  # 풍경에서는 동물이 나오는 글과 사진을 모두 뺀다
     r"\b(animals?|wildlife|fauna|zoo\w*|safari|livestock|cattle|cows?|calf|calves|bulls?|oxen|ox|buffalo(?:es)?|bisons?|yaks?|horses?"
@@ -112,7 +113,8 @@ ANIMAL = re.compile(  # 풍경에서는 동물이 나오는 글과 사진을 모
     r"|kangaroos?|koalas?|rabbits?|hares?|squirrels?|marmots?|beavers?|otters?|hedgehogs?|badgers?|mouse|mice|rats?|bats?|ibex\w*|chamois"
     r"|birds?|\w*birds?|ducks?|geese|goose|swans?|\w*gulls?|pigeons?|doves?|crows?|ravens?|owls?|hawks?|falcons?|eagles?|vultures?"
     r"|storks?|herons?|egrets?|pelicans?|flamingos?|penguins?|parrots?|peacocks?|puffins?|chickens?|roosters?|hens?|ostrich\w*"
-    r"|snakes?|lizards?|geckos?|iguanas?|crocodiles?|alligators?|turtles?|tortoises?|frogs?|toads?|fish|fishes|sharks?|whales?"
+    r"|snakes?|lizards?|geckos?|iguanas?|crocodiles?|alligators?|turtles?|tortoises?|frogs?|toads?|sharks?|whales?"
+    r"|fish\w*|angl(?:ers?|ing)|seafood|shells?|clams?|oysters?"  # 낚시와 어시장 사진에는 새와 생선이 함께 찍히기 쉽다
     r"|dolphins?|seals?|sea lions?|walrus\w*|crabs?|lobsters?|octopus\w*|jellyfish|corals?|snails?|insects?|butterfl(?:y|ies)|moths?"
     r"|dragonfl(?:y|ies)|bees?|beetles?|ants?|spiders?|herds?|flocks?|shepherds?|grazing)\b"
     r"|동물|강아지|고양이|야생|조류|철새|갈매기|물고기|곤충|나비|가축", re.I)
@@ -165,6 +167,7 @@ class Item:
     full: str = ""  # 미리보기를 누르면 열리는 큰 이미지. 비어 있으면 원본 글을 연다
     kind: str = ""  # 풍경 그림의 종류: 자연, 도시, 인물(동물과 기타는 싣지 않는다)
     checked: bool = False  # AI가 그림을 직접 봤는지
+    animals: str = ""  # AI가 그림에서 찾은 동물
     data: bytes = field(default=b"", repr=False)  # AI에게 보여 줄 그림
     mime: str = ""
 
@@ -336,7 +339,8 @@ def commons(**params) -> dict:
 def collect_photos(seen=()) -> list[Item]:
     """Wikimedia Commons에서 자연·도시·인물 사진을 무작위로 고른다. 실패해도 예외를 밖으로 내보내지 않는다."""
     photos, used, deadline = [], set(seen), time.monotonic() + COLLECT_TIME
-    for kind, (need, categories) in PHOTO_CATEGORIES.items():
+    for n, (kind, categories) in enumerate(reversed(PHOTO_CATEGORIES.items())):  # 후보가 적은 인물부터
+        need = (PHOTO_GOAL - len(photos)) // (len(PHOTO_CATEGORIES) - n)  # 앞에서 모자란 만큼 뒤에서 더 모은다
         ids, found = set(), []
         for category in categories if kind == "인물" else random.sample(categories, 2):  # 날마다 다른 분류를 섞는다
             try:
@@ -385,14 +389,17 @@ def photo_item(page: dict, kind: str = "자연") -> Item | None:
 
 
 def load_picture(item: Item) -> None:
-    """AI에게 보여 줄 그림을 내려받는다. 못 받으면 비워 둔다."""
-    try:
-        res = fetch(item.image)
-        mime = res.headers.get("Content-Type", "").split(";")[0]
-        if mime in ("image/jpeg", "image/png", "image/webp") and len(res.content) < 3_000_000:
-            item.data, item.mime = res.content, mime
-    except Exception as exc:
-        log.warning("그림 1장을 받지 못함 (%s)", type(exc).__name__)
+    """AI에게 보여 줄 그림을 내려받는다. 작은 동물도 보이도록 미리보기보다 큰 그림을 쓴다. 못 받으면 비워 둔다."""
+    big = item.image.replace("/500px-", "/1280px-") if "/500px-" in item.image else item.full
+    for url in filter(None, (big, item.image)):
+        try:
+            res = fetch(url)
+            mime = res.headers.get("Content-Type", "").split(";")[0]
+            if mime in ("image/jpeg", "image/png", "image/webp") and len(res.content) < 2_500_000:  # 요청 하나에 20MB까지
+                item.data, item.mime = res.content, mime
+                return
+        except Exception as exc:
+            log.warning("그림 1장을 받지 못함 (%s)", type(exc).__name__)
 
 
 def check_scenery(sections: list[Section], key: str) -> str:
@@ -413,6 +420,9 @@ def check_scenery(sections: list[Section], key: str) -> str:
             item.headline = item.detail = ""
     log.info("풍경 그림 %d장 중 %d장 확인, 동물 %d장과 풍경이 아닌 %d장 제외", len(scenic), sum(i.checked for i in scenic),
              sum(i.kind == "동물" for i in scenic), sum(i.kind == "기타" and id(i) not in natives for i in scenic))
+    for item in scenic:
+        if item.kind in ("동물", "기타"):
+            log.info("뺀 그림 | %s | %s | %s", item.kind, item.animals, item.image)
 
     unseen = [i for i in scenic if not i.checked]
     for item in unseen:
@@ -538,8 +548,11 @@ def collect_substitutes(topic: str) -> list[Item]:
     pools = []
     for name, url in SUBSTITUTE_FEEDS[topic].items():
         try:
-            pool = []
+            pool, authors = [], []
             for entry in read_feed(url)[:40]:
+                who = entry.get("author") or entry.link
+                if topic == SCENERY and authors.count(who) >= 2:
+                    continue  # 한 사람이 몰아서 올린 비슷한 사진은 2장까지만
                 summary = plain(entry.get("summary"))
                 title = clean_title(entry.get("title"))
                 words = " ".join([title, summary, *(tag.get("term") or "" for tag in entry.get("tags", []))])
@@ -547,6 +560,7 @@ def collect_substitutes(topic: str) -> list[Item]:
                     pool.append(Item("", topic, title, entry.link, name, entry_time(entry), substitute=True,
                                      text=f"{plain(entry.get('title'))}\n{summary}"))
                     pool[-1].image, pool[-1].full = feed_image(entry)
+                    authors.append(who)
             pools.append(pool)
         except Exception as exc:
             log.warning("대체 출처 %s 실패 (%s: %s)", name, type(exc).__name__, exc)
