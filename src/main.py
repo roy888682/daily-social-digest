@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import io
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import feedparser
 import requests
+from PIL import Image
 
 from explain import explain
 
@@ -87,7 +89,7 @@ SUBSTITUTE_FEEDS = {  # 플랫폼 글만으로 30건이 안 될 때 쓰는 대�
 
 # 풍경 구역에 넣는 사진 미리보기. Wikimedia Commons에서 심사를 거친 사진 분류만 쓴다.
 PHOTOS_PER_MAIL = 10
-PHOTO_GOAL = 80  # AI가 보고 빼는 사진이 있어 실을 50장보다 넉넉히 모은다
+PHOTO_GOAL = 70  # AI가 보고 빼는 사진이 있어 실을 50장보다 넉넉히 모은다
 PHOTO_CATEGORIES = {
     "자연": ("Featured pictures of landscapes", "Featured pictures of mountains", "Featured pictures of lakes",
            "Featured pictures of waterfalls", "Featured pictures of coasts", "Featured pictures of beaches",
@@ -103,7 +105,8 @@ PEOPLE = re.compile(  # 인물 분류에는 증명사진이나 행사 사진도 
     r"|skiers?|tourists?|visitors?|villagers?|travell?ers?|pilgrims?|monks?|nomads?|hawkers?|vendors?"
     r"|(?:people|persons?|m[ae]n|wom[ae]n|boys?|girls?|child(?:ren)?|couple|family|friends)"
     r" (?:\w+ing|at|on|in|by|near|along|with|from))\b", re.I)
-COLLECT_TIME, LOOK_TIME, PHOTO_TIME = 3 * 60, 6 * 60, 2 * 60  # 초. 사진 모으기, AI가 사진 보기, 못 본 사진의 제목 풀이
+COLLECT_TIME, LOOK_TIME, PHOTO_TIME = 3 * 60, 9 * 60, 2 * 60  # 초. 사진 모으기, AI가 사진 보기, 못 본 사진의 제목 풀이
+GRID = 3  # 사진을 가로세로 3칸으로 나눠 확대한 조각도 AI에게 보여 준다. 나누지 않으면 작은 새나 고양이를 놓친다
 SPARE = 10  # 그림이 있는 풍경 글에서 동물이 나올 때 바꿔 넣을 여분
 ANIMAL = re.compile(  # 풍경에서는 동물이 나오는 글과 사진을 모두 뺀다
     r"\b(animals?|wildlife|fauna|zoo\w*|safari|livestock|cattle|cows?|calf|calves|bulls?|oxen|ox|buffalo(?:es)?|bisons?|yaks?|horses?"
@@ -168,8 +171,7 @@ class Item:
     kind: str = ""  # 풍경 그림의 종류: 자연, 도시, 인물(동물과 기타는 싣지 않는다)
     checked: bool = False  # AI가 그림을 직접 봤는지
     animals: str = ""  # AI가 그림에서 찾은 동물
-    data: bytes = field(default=b"", repr=False)  # AI에게 보여 줄 그림
-    mime: str = ""
+    data: list[bytes] = field(default_factory=list, repr=False)  # AI에게 보여 줄 그림(전체 1장과 확대한 조각)
 
 
 @dataclass
@@ -388,16 +390,25 @@ def photo_item(page: dict, kind: str = "자연") -> Item | None:
                 credit or "Wikimedia Commons", text=f"{name}\n{about}".strip(), image=thumb, full=full, kind=kind)
 
 
+def jpeg(picture: Image.Image) -> bytes:
+    out = io.BytesIO()
+    picture.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
 def load_picture(item: Item) -> None:
-    """AI에게 보여 줄 그림을 내려받는다. 작은 동물도 보이도록 미리보기보다 큰 그림을 쓴다. 못 받으면 비워 둔다."""
-    big = item.image.replace("/500px-", "/1280px-") if "/500px-" in item.image else item.full
-    for url in filter(None, (big, item.image)):
+    """AI에게 보여 줄 그림을 내려받아 전체 1장과 확대한 조각으로 나눈다. 못 받으면 비워 둔다."""
+    for url in filter(None, (item.full, item.image)):  # 누르면 열리는 큰 그림을 먼저 쓴다
         try:
-            res = fetch(url)
-            mime = res.headers.get("Content-Type", "").split(";")[0]
-            if mime in ("image/jpeg", "image/png", "image/webp") and len(res.content) < 2_500_000:  # 요청 하나에 20MB까지
-                item.data, item.mime = res.content, mime
-                return
+            picture = Image.open(io.BytesIO(fetch(url).content)).convert("RGB")
+            picture.thumbnail((1920, 1920))
+            w, h = picture.width / GRID, picture.height / GRID
+            crops = [picture.crop((int(max(x * w - 40, 0)), int(max(y * h - 40, 0)),  # 경계의 동물이 잘리지 않게 겹친다
+                                   int(min(x * w + w + 40, picture.width)), int(min(y * h + h + 40, picture.height))))
+                     for y in range(GRID) for x in range(GRID)]
+            picture.thumbnail((1280, 1280))
+            item.data = [jpeg(p) for p in (picture, *crops)]
+            return
         except Exception as exc:
             log.warning("그림 1장을 받지 못함 (%s)", type(exc).__name__)
 
@@ -415,7 +426,7 @@ def check_scenery(sections: list[Section], key: str) -> str:
         explain([i for i in scenic if i.data], key, LOOK_TIME, look=True)
     natives = {id(i) for s in sections for i in s.items if not i.substitute}
     for item in scenic:
-        item.data = b""
+        item.data = []
         if id(item) in natives:  # 플랫폼 글은 그림이 아니라 글을 근거로 설명한다
             item.headline = item.detail = ""
     log.info("풍경 그림 %d장 중 %d장 확인, 동물 %d장과 풍경이 아닌 %d장 제외", len(scenic), sum(i.checked for i in scenic),
